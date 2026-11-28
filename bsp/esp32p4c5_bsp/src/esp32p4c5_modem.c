@@ -1,7 +1,8 @@
 /*
  * 4G modem (ML307C, AT firmware) for the KSDIY ESP32-P4C5 board.
  * UART: P4 TX GPIO53, P4 RX GPIO52 (level-shifted), 115200 8N1. Power: GPIO4 switches the
- * battery rail to the module (BSP_POWER_MODEM). DTR (GPIO51) is not driven.
+ * battery rail to the module (BSP_POWER_MODEM). DTR (GPIO51) is not driven here; it reaches the module through
+ * NPN Q5, inverted: GPIO51 high = module DTR low = awake, low = DTR pulled up = may sleep (AT+MLPMCFG="sleepmode",2).
  */
 #include <string.h>
 #include "driver/uart.h"

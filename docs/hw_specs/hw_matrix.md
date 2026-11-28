@@ -33,7 +33,7 @@
 | 17 | USB debug | USB-Serial/JTAG | Type-C "DEBUG" (J5) | USB FS | 24 / 25 | [sch], esptool |
 | 18 | USB-UART | CH343P | Type-C "USB-TTL" (J6); RTS → CHIP_PU, DTR → GPIO35 (auto-download) | UART0 | TXD = 37, RXD = 38 | [sch] |
 | 19 | microSD | TF card socket J4 | 4-bit SDMMC; powered from ESP_LDO_VO4; 51 kΩ pull-ups; no card-detect | SDMMC | CLK = 43, CMD = 44, D0–D3 = 39–42 | [sch], [pin] |
-| 20 | 4G modem | ML307C (CMCC AT firmware) | Supplied straight from the battery rail through a P-MOSFET; nano-SIM socket; IPEX antenna | UART (level-shifted) | P4 TX = 53, P4 RX = 52, DTR = 51, power enable = 4 (active high; off at boot) | [sch], [pin], [photo] |
+| 20 | 4G modem | ML307C (CMCC AT firmware) | Supplied straight from the battery rail through a P-MOSFET; nano-SIM socket; IPEX antenna | UART (level-shifted) | P4 TX = 53, P4 RX = 52, DTR = 51 (through NPN Q5 SS8050, inverted: GPIO51 high = module DTR low = awake, low = DTR pulled up = may sleep with AT+MLPMCFG="sleepmode",2), power enable = 4 (active high; off at boot) | [sch], [pin], [photo] |
 | 21 | RS485 | SN65HVD3082E | Powered from BOOST_5V; 120 Ω termination fitted; A/B on JP1 pins 20/19 | UART | TX = 31, RX = 33, DE = 32 | [sch], [pin] |
 | 22 | Analog out | MCP4725 12-bit DAC | Powered from BOOST_5V, so it only answers when GPIO20 is high; output on JP1 pin 1 | I2C0 | addr 0x60 expected (A0 = GND); fitted and powered (DAC pin sits at 2.6 V = mid-scale with BOOST_5V at 5.24 V) but never answers on I2C, in the stock firmware or here (scans up to 3 s after enabling GPIO20). Likely cause: its VIH is 0.7 x VDD = 3.67 V while the bus is pulled up to 3.3 V | [sch], [photo], [test] |
 | 23 | IMU | LSM6DS3TR-C | 6-axis; powered from ALDO3; INT1/INT2 not connected | I2C0 | addr 0x6A | [log], [sch] |
@@ -95,7 +95,7 @@
 | 43 | microSD CLK |
 | 44 | microSD CMD |
 | 45–50 | JP1 header |
-| 51 | 4G DTR |
+| 51 | 4G DTR, inverted through Q5 (high = module awake) |
 | 52 | 4G UART, P4 RX |
 | 53 | 4G UART, P4 TX |
 | 54 | C5 EN/RESET (inside module) |

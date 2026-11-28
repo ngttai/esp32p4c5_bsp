@@ -16,6 +16,7 @@
 #include "esp_check.h"
 #include "esp_err.h"
 #include "esp_lcd_mipi_dsi.h"
+#include "esp_lcd_panel_commands.h"
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_st7102.h"
@@ -380,6 +381,10 @@ esp_err_t bsp_display_backlight_off(void)
 
 static bsp_lcd_handles_t s_lcd_handles;
 
+/* ST7102 (MIPI DCS): wait after SLPIN, and after SLPOUT before DISPON */
+#define BSP_LCD_SLEEP_IN_MS   (10)
+#define BSP_LCD_SLEEP_OUT_MS  (120)
+
 /* LCD and touch share one reset line. It is only released here; the panel is reset by command.
  * Configured once: display and touch both call this, and a second gpio_config() on the same pin
  * triggers the "conflict found" warning. */
@@ -498,6 +503,30 @@ err:
     return ret;
 }
 
+static bool s_lcd_asleep;
+
+esp_err_t bsp_display_sleep(bool sleep)
+{
+    ESP_RETURN_ON_FALSE(s_lcd_handles.panel && s_lcd_handles.io, ESP_ERR_INVALID_STATE, TAG, "display not initialized");
+    if (sleep == s_lcd_asleep) {
+        return ESP_OK;
+    }
+    if (sleep) {
+        ESP_RETURN_ON_ERROR(esp_lcd_panel_disp_on_off(s_lcd_handles.panel, false), TAG, "display off failed");
+        ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(s_lcd_handles.io, LCD_CMD_SLPIN, NULL, 0), TAG, "sleep in failed");
+        vTaskDelay(pdMS_TO_TICKS(BSP_LCD_SLEEP_IN_MS));
+        /* The DPI stream keeps running: stopping it (esp_lcd_dpi_panel_set_pattern) and starting it again
+         * left the panel without picture after sleep out, until a few more sleep/wake cycles */
+    } else {
+        ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(s_lcd_handles.io, LCD_CMD_SLPOUT, NULL, 0), TAG, "sleep out failed");
+        vTaskDelay(pdMS_TO_TICKS(BSP_LCD_SLEEP_OUT_MS));
+        ESP_RETURN_ON_ERROR(esp_lcd_panel_disp_on_off(s_lcd_handles.panel, true), TAG, "display on failed");
+    }
+    s_lcd_asleep = sleep;
+    ESP_LOGD(TAG, "panel %s", sleep ? "asleep" : "awake");
+    return ESP_OK;
+}
+
 void bsp_display_delete(void)
 {
     if (s_lcd_handles.panel) {
@@ -512,6 +541,7 @@ void bsp_display_delete(void)
     s_lcd_handles = (bsp_lcd_handles_t) {
         0
     };
+    s_lcd_asleep = false;
     if (s_dsi_phy_ldo) {
         esp_ldo_release_channel(s_dsi_phy_ldo);
         s_dsi_phy_ldo = NULL;

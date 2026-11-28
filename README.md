@@ -25,7 +25,7 @@ Each example pulls the BSP from `bsp/esp32p4c5_bsp` through `main/idf_component.
 
 ## API
 
-- Display: `bsp_display_start()`, `bsp_display_lock()`, `bsp_display_backlight_on()`.
+- Display: `bsp_display_start()`, `bsp_display_lock()`, `bsp_display_backlight_on()`, `bsp_display_sleep()` (panel sleep in/out while the backlight is off).
 - Touch: `bsp_touch_new()`.
 - Audio: `bsp_audio_init()`, `bsp_audio_codec_speaker_init()`, `bsp_audio_codec_microphone_init()` (esp_codec_dev handles).
   The microphone runs MIC1, MIC2 and **MIC3 = the speaker signal looped back in hardware (echo reference)**: open it with

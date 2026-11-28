@@ -7,6 +7,7 @@
  */
 #pragma once
 
+#include <stdbool.h>
 #include <stdint.h>
 #include "esp_err.h"
 #include "esp_lcd_types.h"
@@ -165,6 +166,20 @@ esp_err_t bsp_display_backlight_on(void);
  *      - ESP_ERR_INVALID_STATE Brightness is not initialized
  */
 esp_err_t bsp_display_backlight_off(void);
+
+/**
+ * @brief Put the panel to sleep, or wake it up
+ *
+ * Sleep: display off and sleep in (ST7102). Wake: sleep out and display on; takes about 130 ms.
+ * The DPI stream (frame buffer read from PSRAM) keeps running. The frame buffer content is kept. The backlight is not touched:
+ * switch it off before and on after (bsp_display_brightness_set()). Pause LVGL meanwhile.
+ *
+ * @param[in] sleep true to sleep, false to wake up
+ * @return
+ *      - ESP_OK                On success (also when already in that state)
+ *      - ESP_ERR_INVALID_STATE Display not initialized
+ */
+esp_err_t bsp_display_sleep(bool sleep);
 
 #ifdef __cplusplus
 }
