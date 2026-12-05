@@ -170,9 +170,14 @@ esp_err_t bsp_display_backlight_off(void);
 /**
  * @brief Put the panel to sleep, or wake it up
  *
- * Sleep: display off and sleep in (ST7102). Wake: sleep out and display on; takes about 130 ms.
- * The DPI stream (frame buffer read from PSRAM) keeps running. The frame buffer content is kept. The backlight is not touched:
- * switch it off before and on after (bsp_display_brightness_set()). Pause LVGL meanwhile.
+ * Sleep: display off and sleep in (ST7102), then the DPI stream stops (no frame buffer read from PSRAM, DPI clock off) and
+ * the DSI driver releases its power management locks, so with CONFIG_PM_ENABLE the CPU may run slower and the chip may
+ * enter light sleep (the AXP2101 IRQ line, power key and USB / charger / battery events, wakes it). While asleep
+ * the touch interrupt is off (read once on wake, which releases a touch that came meanwhile) and
+ * the output pins that must not change (LCD reset, backlight, speaker amplifier, 5 V boost, modem power and DTR, C5
+ * reset, RGB LED) keep their level in light sleep. Wake: the stream starts again, sleep out and display on; about 130 ms.
+ * The frame buffer content is kept. The backlight is not touched: switch it off before and on after
+ * (bsp_display_brightness_set()). Pause LVGL meanwhile: nothing may be drawn while asleep.
  *
  * @param[in] sleep true to sleep, false to wake up
  * @return

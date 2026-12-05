@@ -12,6 +12,7 @@
 #include "driver/gpio.h"
 #include "esp_check.h"
 #include "esp_log.h"
+#include "esp_sleep.h"
 #include "axp2101.h"
 
 #include "bsp/esp-bsp.h"
@@ -22,8 +23,8 @@ static const char *TAG = "esp32p4c5_pmic";
 #define BSP_PMIC_IRQ_GPIO           (GPIO_NUM_21)
 #define BSP_PMIC_TASK_STACK         (3072)
 #define BSP_PMIC_TASK_PRIO          (5)
-/* Safety net: service the IRQ line even if an edge was missed while it was already low */
-#define BSP_PMIC_IRQ_POLL_MS        (1000)
+/* Safety net only: the line is level triggered (an event pending is never missed) and wakes the chip from light sleep */
+#define BSP_PMIC_IRQ_POLL_MS        (10000)
 #define BSP_PMIC_POWER_OFF_WAIT_MS  (1000)
 
 /* PMU status 1 (0x00) */
@@ -164,8 +165,10 @@ esp_err_t bsp_battery_get_info(bsp_battery_info_t *info)
  * Events (power key, VBUS, battery, charger) from the AXP2101 IRQ line
  **************************************************************************************************/
 
+/* Low level interrupt: off until the task has cleared the AXP2101 status and the line is high again */
 static void IRAM_ATTR bsp_pmic_isr(void *arg)
 {
+    gpio_intr_disable(BSP_PMIC_IRQ_GPIO);
     BaseType_t woken = pdFALSE;
     vTaskNotifyGiveFromISR(s_irq_task, &woken);
     portYIELD_FROM_ISR(woken);
@@ -227,6 +230,7 @@ static void bsp_pmic_irq_task(void *arg)
         while (gpio_get_level(BSP_PMIC_IRQ_GPIO) == 0) {
             bsp_pmic_service_irq();
         }
+        gpio_intr_enable(BSP_PMIC_IRQ_GPIO);
     }
 }
 
@@ -257,9 +261,12 @@ esp_err_t bsp_pmic_event_register(bsp_pmic_event_cb_t cb, void *arg)
         .pin_bit_mask = BIT64(BSP_PMIC_IRQ_GPIO),
         .mode = GPIO_MODE_INPUT,
         .pull_up_en = GPIO_PULLUP_ENABLE,
-        .intr_type = GPIO_INTR_NEGEDGE,
+        .intr_type = GPIO_INTR_LOW_LEVEL,
     };
     ESP_RETURN_ON_ERROR(gpio_config(&io), TAG, "IRQ GPIO config failed");
+    /* A low line also wakes the chip from light sleep (power key, USB, charger, battery events) */
+    ESP_RETURN_ON_ERROR(gpio_wakeup_enable(BSP_PMIC_IRQ_GPIO, GPIO_INTR_LOW_LEVEL), TAG, "IRQ wakeup failed");
+    ESP_RETURN_ON_ERROR(esp_sleep_enable_gpio_wakeup(), TAG, "GPIO wakeup failed");
     /* The touch driver may have installed the GPIO ISR service already */
     esp_err_t err = gpio_isr_handler_add(BSP_PMIC_IRQ_GPIO, bsp_pmic_isr, NULL);
     if (err == ESP_ERR_INVALID_STATE) {

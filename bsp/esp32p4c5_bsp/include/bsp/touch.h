@@ -42,6 +42,17 @@ typedef struct {
 esp_err_t bsp_touch_new(const bsp_touch_config_t *config, esp_lcd_touch_handle_t *ret_touch);
 
 /**
+ * @brief Release a touch controller whose interrupt line is stuck low
+ *
+ * The ST7123 keeps INT low until it is read. An edge triggered reader that missed the falling edge (a touch while the
+ * chip light-slept, or a disturbance on the line) never reads it again: touch stops until a restart. When INT is low
+ * this reads the controller once, which releases the line. Call from the task that reads touch (the LVGL task).
+ *
+ * @return true when INT was low and the controller was read
+ */
+bool bsp_touch_unstick(void);
+
+/**
  * @brief Deinitialize touchscreen
  */
 void bsp_touch_delete(void);

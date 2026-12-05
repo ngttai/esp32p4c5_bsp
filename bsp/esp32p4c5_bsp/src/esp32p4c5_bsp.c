@@ -504,6 +504,30 @@ err:
 }
 
 static bool s_lcd_asleep;
+static bool s_stream_off;
+static esp_lcd_touch_handle_t s_touch_handle;   /* made by bsp_touch_new() further down */
+
+/* Light sleep may switch a pin to its sleep configuration (input, no pull): keep the level of the outputs that must not
+ * change. The backlight driver EN has a pull-up (R39): a released pin turns the backlight fully on. */
+static void bsp_keep_pins_in_sleep(void)
+{
+    static const gpio_num_t pins[] = {
+        BSP_LCD_RST, BSP_LCD_BACKLIGHT, BSP_SPEAKER_PA, BSP_POWER_BOOST_5V_GPIO, BSP_POWER_MODEM_GPIO, BSP_MODEM_DTR,
+        BSP_LED_RGB,
+#ifdef CONFIG_ESP_HOSTED_SDIO_GPIO_RESET_SLAVE
+        CONFIG_ESP_HOSTED_SDIO_GPIO_RESET_SLAVE,    /* low resets the C5 */
+#endif
+#ifdef CONFIG_ESP_HOSTED_SDIO_PIN_CLK
+        /* SDIO to the C5: isolated in sleep, D1 (the card interrupt) read low on every wake and the ESP-Hosted
+         * read task looped, waking the chip some 5000 times a second */
+        CONFIG_ESP_HOSTED_SDIO_PIN_CLK, CONFIG_ESP_HOSTED_SDIO_PIN_CMD, CONFIG_ESP_HOSTED_SDIO_PIN_D0,
+        CONFIG_ESP_HOSTED_SDIO_PIN_D1, CONFIG_ESP_HOSTED_SDIO_PIN_D2, CONFIG_ESP_HOSTED_SDIO_PIN_D3,
+#endif
+    };
+    for (size_t i = 0; i < sizeof(pins) / sizeof(pins[0]); i++) {
+        gpio_sleep_sel_dis(pins[i]);
+    }
+}
 
 esp_err_t bsp_display_sleep(bool sleep)
 {
@@ -515,9 +539,29 @@ esp_err_t bsp_display_sleep(bool sleep)
         ESP_RETURN_ON_ERROR(esp_lcd_panel_disp_on_off(s_lcd_handles.panel, false), TAG, "display off failed");
         ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(s_lcd_handles.io, LCD_CMD_SLPIN, NULL, 0), TAG, "sleep in failed");
         vTaskDelay(pdMS_TO_TICKS(BSP_LCD_SLEEP_IN_MS));
-        /* The DPI stream keeps running: stopping it (esp_lcd_dpi_panel_set_pattern) and starting it again
-         * left the panel without picture after sleep out, until a few more sleep/wake cycles */
+        /* Stop the DPI stream (local esp_lcd, bsp/esp_lcd/README_LOCAL.md): the DMA ends after a whole frame and the
+         * output stops in the vertical blanking. esp_lcd_dpi_panel_set_pattern() was tried before and left the panel
+         * without picture after sleep out. */
+        const esp_err_t err = esp_lcd_dpi_panel_suspend(s_lcd_handles.panel);
+        s_stream_off = err == ESP_OK;
+        if (!s_stream_off) {
+            ESP_LOGW(TAG, "DPI stream left on: %s", esp_err_to_name(err));
+        }
+        bsp_keep_pins_in_sleep();
+        /* A touch while the chip light-sleeps pulls INT low and the edge is lost: the controller then keeps INT low
+         * until it is read, and an edge triggered reader never sees another touch. Off until the wake reads it. */
+        if (s_touch_handle) {
+            gpio_intr_disable(BSP_LCD_TOUCH_INT);
+        }
     } else {
+        if (s_touch_handle) {
+            esp_lcd_touch_read_data(s_touch_handle);    /* releases INT if a touch came while asleep */
+            gpio_intr_enable(BSP_LCD_TOUCH_INT);
+        }
+        if (s_stream_off) {
+            ESP_RETURN_ON_ERROR(esp_lcd_dpi_panel_resume(s_lcd_handles.panel), TAG, "DPI resume failed");
+            s_stream_off = false;
+        }
         ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(s_lcd_handles.io, LCD_CMD_SLPOUT, NULL, 0), TAG, "sleep out failed");
         vTaskDelay(pdMS_TO_TICKS(BSP_LCD_SLEEP_OUT_MS));
         ESP_RETURN_ON_ERROR(esp_lcd_panel_disp_on_off(s_lcd_handles.panel, true), TAG, "display on failed");
@@ -599,6 +643,15 @@ err:
     bsp_touch_delete();
     BSP_ERROR_CHECK_RETURN_ERR(ret);
     return ret;
+}
+
+bool bsp_touch_unstick(void)
+{
+    if (!s_touch_handle || gpio_get_level(BSP_LCD_TOUCH_INT) != 0) {
+        return false;
+    }
+    esp_lcd_touch_read_data(s_touch_handle);
+    return true;
 }
 
 void bsp_touch_delete(void)

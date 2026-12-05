@@ -1,0 +1,7 @@
+version: "6.1.0~1"
+license: "Apache-2.0"
+description: esp_lcd of ESP-IDF v6.1 whose MIPI-DSI DPI stream can be stopped and started again (esp_lcd_dpi_panel_suspend / _resume), for the KSDIY ESP32-P4C5 board
+targets:
+  - esp32p4
+dependencies:
+  idf: ">=6.1,<6.2"

@@ -7,6 +7,8 @@ This is an independent BSP written to the [esp-bsp](https://github.com/espressif
 ## Layout
 
 - `bsp/esp32p4c5_bsp/`: the BSP component (display, touch, audio, buttons, IMU, microSD, camera, Wi-Fi through the ESP32-C5, PMIC, power domains, LVGL adapter).
+- `bsp/esp_lcd/`: a copy of the ESP-IDF v6.1 `esp_lcd` whose MIPI-DSI DPI stream can be stopped and started again
+  (`esp_lcd_dpi_panel_suspend()` / `_resume()`, see its `README_LOCAL.md`); the BSP depends on it by path, in place of the IDF one.
 - `examples/app_test/`: hardware test app with a PASS / FAIL result per part; each `main/item_*.c` file shows how to use one part of the BSP.
 - `examples/phone/`: ESP-Brookesia phone UI with settings, lock screen and volume keys.
 
@@ -25,8 +27,11 @@ Each example pulls the BSP from `bsp/esp32p4c5_bsp` through `main/idf_component.
 
 ## API
 
-- Display: `bsp_display_start()`, `bsp_display_lock()`, `bsp_display_backlight_on()`, `bsp_display_sleep()` (panel sleep in/out while the backlight is off).
-- Touch: `bsp_touch_new()`.
+- Display: `bsp_display_start()`, `bsp_display_lock()`, `bsp_display_backlight_on()`, `bsp_display_sleep()` (panel sleep in/out while the backlight is off;
+  it also stops the DPI stream so the DSI driver releases its power management locks, keeps the level of the board control pins
+  and of the SDIO pins to the ESP32-C5 in light sleep, and masks the touch interrupt while asleep). With `CONFIG_PM_ENABLE` and
+  `light_sleep_enable` the chip can then light-sleep while the screen is off.
+- Touch: `bsp_touch_new()`, `bsp_touch_unstick()` (reads the controller once if its interrupt line is stuck low).
 - Audio: `bsp_audio_init()`, `bsp_audio_codec_speaker_init()`, `bsp_audio_codec_microphone_init()` (esp_codec_dev handles).
   The microphone runs MIC1, MIC2 and **MIC3 = the speaker signal looped back in hardware (echo reference)**: open it with
   `BSP_MIC_CHANNELS` x `BSP_MIC_BITS` (2 x 32 bit) and read frames of 4 int16, reference at `BSP_MIC_SLOT_REF` (0), microphones at
@@ -42,6 +47,7 @@ Each example pulls the BSP from `bsp/esp32p4c5_bsp` through `main/idf_component.
 - Camera: `bsp_camera_start()`, `bsp_camera_stop()` (esp_video, V4L2 device).
 - Wi-Fi: `bsp_wifi_init()` (station mode through the ESP32-C5, ESP-Hosted).
 - Battery and power key: `bsp_battery_get_info()`, `bsp_pmic_event_register()`, `bsp_power_off()`.
+  The AXP2101 interrupt (GPIO21) is a low level interrupt and a light sleep wakeup source: the power key wakes a sleeping chip.
 - Power: `bsp_power_set(bsp_power_domain_t, bool)` for `BSP_POWER_AUDIO`, `BSP_POWER_IMU`, `BSP_POWER_CAMERA`, `BSP_POWER_BOOST_5V`, `BSP_POWER_MODEM`.
 
 The GPIO-switched domains are active high and off after reset. Power domains are not initialized automatically at boot.

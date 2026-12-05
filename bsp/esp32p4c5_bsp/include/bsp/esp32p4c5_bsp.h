@@ -233,7 +233,9 @@ typedef void (*bsp_pmic_event_cb_t)(bsp_pmic_event_t event, void *arg);
 /**
  * @brief Report PMIC events (power key, USB supply, battery, charger) through a callback
  *
- * Starts the IRQ handling task on the first call. Only one callback is supported.
+ * Starts the IRQ handling task on the first call. Only one callback is supported. The IRQ line (GPIO21, low while an
+ * event is pending) is level triggered and enabled as a light sleep wakeup source (esp_sleep_enable_gpio_wakeup()),
+ * so a press of the power key wakes a light sleeping chip at once.
  *
  * @param[in] cb  Callback
  * @param[in] arg Passed to the callback
