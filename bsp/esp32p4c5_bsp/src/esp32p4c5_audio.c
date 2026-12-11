@@ -14,6 +14,8 @@
 #include "esp_check.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "bsp/esp32p4c5_bsp.h"
 #include "bsp_err_check.h"
 
@@ -29,6 +31,96 @@ static i2s_chan_handle_t s_rx_chan;
 static const audio_codec_data_if_t *s_data_if;
 static esp_codec_dev_handle_t s_speaker;
 static esp_codec_dev_handle_t s_mic;
+
+/*
+ * Power: an enabled I2S channel holds the I2S driver's PM lock (APB max), which blocks light sleep. Both channels are
+ * idle (disabled) until a codec is opened. esp_codec_dev (1.5.x) enables and disables them itself, with two gaps that
+ * this wrapper around its I2S data interface closes:
+ *  - recording alone also starts TX (TX is the clock master in full duplex) and never stops it on close, so its lock
+ *    would stay held: stop TX when the microphone closes and the speaker was not used meanwhile;
+ *  - set_fmt first disables the channel it reconfigures; on an idle channel the I2S driver logs an error, so the
+ *    idle channel is enabled just before.
+ * Speaker and microphone share this interface (one I2S port); the state below is what esp_codec_dev has asked for.
+ */
+typedef struct {
+    audio_codec_data_if_t base;
+    const audio_codec_data_if_t *real;
+    SemaphoreHandle_t lock;
+    bool in_on;       /* microphone enabled */
+    bool out_on;      /* speaker enabled */
+    bool tx_for_rx;   /* TX started by the microphone format for its clock, no speaker call since */
+} bsp_i2s_if_t;
+
+static bsp_i2s_if_t s_i2s_if;
+
+static const audio_codec_data_if_t *real_if(const audio_codec_data_if_t *h)
+{
+    return ((const bsp_i2s_if_t *)h)->real;
+}
+
+static int i2s_if_open(const audio_codec_data_if_t *h, void *cfg, int size)
+{
+    return real_if(h)->open(real_if(h), cfg, size);
+}
+
+static bool i2s_if_is_open(const audio_codec_data_if_t *h)
+{
+    return real_if(h)->is_open(real_if(h));
+}
+
+static int i2s_if_read(const audio_codec_data_if_t *h, uint8_t *data, int size)
+{
+    return real_if(h)->read(real_if(h), data, size);
+}
+
+static int i2s_if_write(const audio_codec_data_if_t *h, uint8_t *data, int size)
+{
+    return real_if(h)->write(real_if(h), data, size);
+}
+
+static int i2s_if_close(const audio_codec_data_if_t *h)
+{
+    return real_if(h)->close(real_if(h));
+}
+
+static int i2s_if_set_fmt(const audio_codec_data_if_t *h, esp_codec_dev_type_t type, esp_codec_dev_sample_info_t *fs)
+{
+    bsp_i2s_if_t *w = (bsp_i2s_if_t *)h;
+    xSemaphoreTake(w->lock, portMAX_DELAY);
+    /* the channels the real set_fmt disables first: RX for a microphone, TX for a speaker or (no speaker enabled)
+     * for the microphone's clock. Idle exactly when neither side is enabled (TX) / the microphone is not (RX). */
+    if ((type & ESP_CODEC_DEV_TYPE_IN) && !w->in_on) {
+        (void)i2s_channel_enable(s_rx_chan);
+    }
+    if (!w->in_on && !w->out_on) {
+        (void)i2s_channel_enable(s_tx_chan);
+    }
+    const int ret = w->real->set_fmt(w->real, type, fs);
+    xSemaphoreGive(w->lock);
+    return ret;
+}
+
+static int i2s_if_enable(const audio_codec_data_if_t *h, esp_codec_dev_type_t type, bool enable)
+{
+    bsp_i2s_if_t *w = (bsp_i2s_if_t *)h;
+    xSemaphoreTake(w->lock, portMAX_DELAY);
+    const int ret = w->real->enable(w->real, type, enable);
+    if (type & ESP_CODEC_DEV_TYPE_OUT) {
+        w->out_on = enable;
+        w->tx_for_rx = false;   /* the speaker calls hand TX back to esp_codec_dev (it disables it, or pends that) */
+    }
+    if (type & ESP_CODEC_DEV_TYPE_IN) {
+        if (enable) {
+            w->tx_for_rx = !w->out_on;
+        } else if (w->tx_for_rx) {
+            (void)i2s_channel_disable(s_tx_chan);
+            w->tx_for_rx = false;
+        }
+        w->in_on = enable;
+    }
+    xSemaphoreGive(w->lock);
+    return ret;
+}
 
 esp_err_t bsp_audio_init(const i2s_std_config_t *i2s_config)
 {
@@ -76,7 +168,21 @@ esp_err_t bsp_audio_init(const i2s_std_config_t *i2s_config)
         .rx_handle = s_rx_chan,
         .tx_handle = s_tx_chan,
     };
-    s_data_if = audio_codec_new_i2s_data(&i2s_cfg);
+    const audio_codec_data_if_t *real = audio_codec_new_i2s_data(&i2s_cfg);
+    s_i2s_if.lock = real ? xSemaphoreCreateMutex() : NULL;
+    if (real != NULL && s_i2s_if.lock != NULL) {
+        s_i2s_if.real = real;
+        s_i2s_if.base.open = i2s_if_open;
+        s_i2s_if.base.is_open = i2s_if_is_open;
+        s_i2s_if.base.enable = i2s_if_enable;
+        s_i2s_if.base.set_fmt = i2s_if_set_fmt;
+        s_i2s_if.base.read = i2s_if_read;
+        s_i2s_if.base.write = i2s_if_write;
+        s_i2s_if.base.close = i2s_if_close;
+        s_data_if = &s_i2s_if.base;
+    } else if (real != NULL) {
+        audio_codec_delete_data_if(real);
+    }
     if (s_data_if == NULL) {
         ESP_LOGE(TAG, "audio_codec_new_i2s_data failed");
         (void)i2s_channel_disable(s_tx_chan);
@@ -87,6 +193,9 @@ esp_err_t bsp_audio_init(const i2s_std_config_t *i2s_config)
         s_rx_chan = NULL;
         return ESP_FAIL;
     }
+    /* Idle until a codec is opened (see bsp_i2s_if_t) */
+    (void)i2s_channel_disable(s_tx_chan);
+    (void)i2s_channel_disable(s_rx_chan);
     return ESP_OK;
 }
 
